@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Strong Start">
+  <meta name="theme-color" content="#0c8a7e">
+  <title>Strong Start</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%235eead4'/><stop offset='1' stop-color='%23115e59'/></linearGradient></defs><rect width='512' height='512' rx='112' fill='url(%23g)'/><g fill='white'><rect x='80' y='180' width='60' height='152' rx='16'/><rect x='140' y='200' width='40' height='112' rx='12'/><rect x='180' y='244' width='152' height='24' rx='6'/><rect x='332' y='200' width='40' height='112' rx='12'/><rect x='372' y='180' width='60' height='152' rx='16'/></g></svg>">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="offline-banner" id="offlineBanner">You are offline — workouts still save, sync resumes when back online</div>
+
+  <!-- Global Rest Timer Bar (fixed at top) -->
+  <div class="global-rest-bar" id="globalRestBar" onclick="App.today.toggleGlobalRest()">
+    <div class="global-rest-progress" id="globalRestProgress"></div>
+    <div class="global-rest-content">
+      <span class="global-rest-label" id="globalRestLabel"></span>
+      <span class="global-rest-display" id="globalRestDisplay">0:00</span>
+    </div>
+  </div>
+
+  <div class="app-container">
+    <!-- TODAY -->
+    <div class="screen active" id="screen-today">
+      <div id="todayContent"></div>
+    </div>
+
+    <!-- HISTORY -->
+    <div class="screen" id="screen-history">
+      <h1 class="screen-title">History</h1>
+      <div id="historyContent"></div>
+    </div>
+
+    <!-- PROGRAMME -->
+    <div class="screen" id="screen-programme">
+      <h1 class="screen-title">Programme</h1>
+      <div id="programmeContent"></div>
+    </div>
+
+
+    <!-- SETTINGS -->
+    <div class="screen" id="screen-settings">
+      <h1 class="screen-title">Settings</h1>
+      <div class="settings-section">
+        <h3>Profile</h3>
+        <!-- Hidden buttons retained for compatibility with App.settings.updateUserButtons -->
+        <button id="profileBenn" style="display:none;"></button>
+        <button id="profileBonny" style="display:none;"></button>
+        <button id="bonnyWeekA" style="display:none;"></button>
+        <button id="bonnyWeekB" style="display:none;"></button>
+        <div id="bonnyWeekToggle" style="display:none;"></div>
+        <div class="form-group">
+          <label for="settingName">Your name</label>
+          <input type="text" id="settingName" autocomplete="off" autocapitalize="words" maxlength="24" placeholder="First name">
+          <div style="font-size:12px;color:var(--text-dim);margin-top:6px;">Used for the greeting. It stays on this phone.</div>
+        </div>
+        <div class="form-group">
+          <label>Units</label>
+          <select id="settingUnits">
+            <option value="kg">Kilograms (kg)</option>
+            <option value="lbs">Pounds (lbs)</option>
+          </select>
+        </div>
+      </div>
+      <div class="settings-section">
+        <h3>Cloud Sync</h3>
+        <div id="syncStatus" style="font-size:13px;color:var(--text-dim);margin-bottom:12px;">Not synced</div>
+        <button class="btn btn-primary btn-block" onclick="Sync.forceSync()">Sync Now</button>
+      </div>
+      <div class="settings-actions">
+        <button class="btn btn-primary btn-block" id="saveSettingsBtn" onclick="App.settings.save()">Save Settings</button>
+        <button class="btn btn-outline btn-block" onclick="App.data.exportData()">Export All Data</button>
+      </div>
+      <button class="btn btn-outline btn-block" style="margin-top:24px;" onclick="App.settings.forceUpdate()">Update App</button>
+      <div class="version-info" id="versionInfo" style="margin-top:12px;">Strong Start v1.1</div>
+    </div>
+
+    <!-- Finish Workout FAB -->
+    <div class="finish-workout-fab" id="finishFab">
+      <button class="btn btn-success" onclick="App.today.finishWorkout()" style="padding:14px 32px;font-size:17px;border-radius:28px;box-shadow:0 4px 20px rgba(34,197,94,.4);">
+        Finish Workout
+      </button>
+    </div>
+
+    <!-- Bottom nav -->
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-screen="today" onclick="App.nav('today')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
+        Today
+      </button>
+      <button class="nav-btn" data-screen="history" onclick="App.nav('history')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+        History
+      </button>
+      <button class="nav-btn" data-screen="programme" onclick="App.nav('programme')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/><path d="M10 9H8"/></svg>
+        Programme
+      </button>
+      <button class="nav-btn" data-screen="settings" onclick="App.nav('settings')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        Settings
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modals -->
+  <div class="modal-overlay" id="modalOverlay" onclick="App.modal.close(event)">
+    <div class="modal-scrim" id="modalScrim"></div>
+    <div class="modal-sheet" id="modalSheet">
+      <div class="modal-grabber" id="modalGrabber" aria-label="Drag down to close"><span></span></div>
+      <div class="modal-content" id="modalContent"></div>
+    </div>
+  </div>
+
+  <!-- Chart modal -->
+  <div class="chart-modal" id="chartModal">
+    <h3 id="chartTitle"></h3>
+    <canvas id="chartCanvas" width="400" height="250"></canvas>
+    <button class="chart-close" onclick="App.chart.close()">Close</button>
+  </div>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
