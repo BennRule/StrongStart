@@ -4,7 +4,7 @@
    ============================================================ */
 
 // Shown at the bottom of Settings so you can tell which build the phone is running
-const APP_BUILD = '24 Dec 2026, build 2';
+const APP_BUILD = '24 Dec 2026, build 3';
 
 // ---- Service Worker Registration (force update) ----
 if ('serviceWorker' in navigator) {
@@ -1295,11 +1295,11 @@ App.today._confirmSwap = function(ei, newName) {
 
 // Video ID lookup for exercise demos
 const EXERCISE_INFO = {
-  'Farmer Carry': { desc: 'Stand between two dumbbells, bend your knees and pick one up in each hand. Stand tall with your shoulders back and walk at a normal pace, keeping the weights still by your sides. Put them down by bending your knees. It trains your grip, your posture and your middle all at once.' },
-  'Seated Row Machine': { desc: 'Sit with your chest against the pad and your feet flat. Hold the handles with straight arms, then pull them towards your ribs, squeezing your shoulder blades together at the end. Let the handles go forward slowly until your arms are straight again. Keep your chest on the pad the whole time.' },
-  'Seated Dumbbell Shoulder Press': { desc: 'Sit on a bench with the back set nearly upright and your back against it. Hold a dumbbell in each hand at shoulder height, palms facing forward. Press both up until your arms are nearly straight, then lower slowly back to your shoulders. Keep your feet flat and do not arch your back.' },
-  'Dumbbell Romanian Deadlift': { desc: 'Stand tall with a dumbbell in each hand in front of your thighs and your knees slightly bent. Push your hips back as if closing a car door with your bottom, letting the dumbbells slide down your legs to just below the knees. Keep your back flat. Squeeze your bottom to stand back up. You should feel a stretch in the backs of your legs.' },
-  'Plank': { desc: 'Rest on your forearms with your elbows under your shoulders, and on your toes (or your knees to start with). Hold your body in one straight line from head to heels, tummy gently pulled in, breathing normally. Stop when your hips start to drop.' },
+  'Farmer Carry': { video: 'OalyeWGbRb0', desc: 'Stand between two dumbbells, bend your knees and pick one up in each hand. Stand tall with your shoulders back and walk at a normal pace, keeping the weights still by your sides. Put them down by bending your knees. It trains your grip, your posture and your middle all at once.' },
+  'Seated Row Machine': { video: 'C_va5FQdyI8', desc: 'Sit with your chest against the pad and your feet flat. Hold the handles with straight arms, then pull them towards your ribs, squeezing your shoulder blades together at the end. Let the handles go forward slowly until your arms are straight again. Keep your chest on the pad the whole time.' },
+  'Seated Dumbbell Shoulder Press': { video: 'WKEl69bIGus', desc: 'Sit on a bench with the back set nearly upright and your back against it. Hold a dumbbell in each hand at shoulder height, palms facing forward. Press both up until your arms are nearly straight, then lower slowly back to your shoulders. Keep your feet flat and do not arch your back.' },
+  'Dumbbell Romanian Deadlift': { video: '3USggQXRw_U', desc: 'Stand tall with a dumbbell in each hand in front of your thighs and your knees slightly bent. Push your hips back as if closing a car door with your bottom, letting the dumbbells slide down your legs to just below the knees. Keep your back flat. Squeeze your bottom to stand back up. You should feel a stretch in the backs of your legs.' },
+  'Plank': { video: 'ASdvN_XEl_c', desc: 'Rest on your forearms with your elbows under your shoulders, and on your toes (or your knees to start with). Hold your body in one straight line from head to heels, tummy gently pulled in, breathing normally. Stop when your hips start to drop.' },
   'Your Choice': { desc: 'This one is yours. Pick any machine you would like to try, or repeat one you enjoyed. Two sets of 10 to 12 at an easy weight. Use Swap to choose it from the list so it is saved under its real name.' },
   'Barbell Bench Press': { video: 'iBdF89xBAxA', desc: 'Barbell Bench Press begins lying flat on a bench with feet flat on the floor, gripping the barbell slightly wider than shoulder width. Unrack the bar and lower it under control to the mid-chest, keeping elbows at roughly 45 degrees. Pause briefly at the chest, then press the bar back up to full lockout, driving through the chest and triceps.' },
   'Lat Pulldown': { video: '_edsRrSFlOg', desc: 'Lat Pulldown begins seated at the pulldown machine with thighs secured under the pads, gripping the bar slightly wider than shoulder width. Initiate the movement by driving the elbows down and back, pulling the bar to the upper chest. Squeeze the lats at the bottom, then return the bar under control to full arm extension, feeling the stretch through the lats.' },

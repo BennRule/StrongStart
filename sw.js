@@ -1,4 +1,4 @@
-const CACHE_NAME = 'strongstart-v2';
+const CACHE_NAME = 'strongstart-v3';
 
 // Force activate when told to skip waiting
 self.addEventListener('message', e => {
