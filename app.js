@@ -4,7 +4,7 @@
    ============================================================ */
 
 // Shown at the bottom of Settings so you can tell which build the phone is running
-const APP_BUILD = '24 Dec 2026, build 3';
+const APP_BUILD = '24 Dec 2026, build 4';
 
 // ---- Service Worker Registration (force update) ----
 if ('serviceWorker' in navigator) {
@@ -102,7 +102,8 @@ const Sync = {
     'strongstart_programme',
     'strongstart_sessions',
     'strongstart_settings',
-    'strongstart_active_session'
+    'strongstart_active_session',
+    'strongstart_activity'
   ],
   TS_KEY: '_strongstart_sync_timestamps',
   _debounceTimers: {},
@@ -834,7 +835,7 @@ App.today.render = function() {
         Start Workout
       </button>
     </div>
-    ${App.today.weekCardHtml()}${App.holds.cardHtml()}
+    ${App.today.weekCardHtml()}${App.activity.cardHtml()}${App.holds.cardHtml()}
     <button class="btn btn-outline btn-block" onclick="App.today.startAnyWorkout()">Choose a different workout</button>`;
   Object.keys(typed).forEach(id => {
     const el = document.getElementById(id);
@@ -2415,6 +2416,10 @@ App.today.cheerFacts = function(session, sessions, changes) {
   const special = { '12-24': 'Christmas Eve', '12-25': 'Christmas Day', '12-26': 'Boxing Day', '12-31': "New Year's Eve", '1-1': "New Year's Day" };
   F.specialDay = special[(when.getMonth() + 1) + '-' + when.getDate()] || null;
 
+  // --- what was logged outside the gym this week
+  const outside = App.activity.week(session.date, sessions);
+  F.other = outside.count ? outside : null;
+
   // --- running totals (sets and reps, never weight moved)
   const timedSet = s => !s.actualWeight && s.actualReps <= 1;
   const repsOf = s => s.exercises.reduce((a, e) => a + (e.repUnit ? 0 : e.sets.filter(x => x.status === 'done' && !timedSet(x)).reduce((b, x) => b + (x.actualReps || 0), 0)), 0);
@@ -2547,6 +2552,12 @@ const CHEER = {
   busiest: f => [`${f.month} is now your busiest month, with ${f.thisMonth} sessions.`, `${f.thisMonth} sessions in ${f.month}: your most in a month.`, `You have never trained as often in a month as you have this ${f.month}.`],
   firstOfYear: f => [`First session of ${f.year}.`, `${f.year} is off to a start.`, `That is ${f.year} under way.`],
   firstOfMonth: f => [`First session of ${f.month} done.`, `${f.month} is under way.`, `That opens ${f.month}.`],
+  other: o => [
+    `You also fitted in ${o.what} this week.`, `On top of the gym, ${o.what} this week.`,
+    `${o.minutes} minutes of activity outside the gym this week as well.`, `The gym is not the whole story this week: ${o.what} too.`,
+    `And ${o.what} outside the gym this week. That counts just as much.`,
+    ...(o.activeDays >= 2 ? [`With ${o.what} as well, you have been active on ${o.daysWord} days this week.`, `That is ${o.daysWord} active days this week, counting ${o.what} outside the gym.`] : [])
+  ],
   specialDay: d => [`A session on ${d} takes some doing.`, `Training on ${d} deserves a mention.`, `And on ${d}, too.`],
   close: {
     general: ['Excellent work.', 'Keep turning up. It is working.', 'That is how it is done.', 'See you at the next one.', 'Strong work today.', 'Good job.', 'That is a session to be pleased with.', 'Be proud of that.', 'On to the next one.', 'Rest up, you have earned it.', 'Proper effort.', 'Keep it going.', 'That is the work done for today.', 'One session at a time.', 'Steady and strong.', 'You are doing this properly.', 'Good things come from sessions like that.', 'Enjoy the rest of your day.', 'Sleep well tonight.', 'That was time well spent.', 'You should be pleased with that.', 'Little by little.', 'Another one in the bank.', 'Brilliant.', 'That is you done. Go and enjoy your evening.', 'Hard work, done well.', 'Keep showing up like this.', 'Day by day, it adds up.', 'Nothing more to do today.', 'Good on you.'],
@@ -2640,6 +2651,7 @@ App.today.cheer = function(session, sessions, changes) {
     else if (f.thisWeek === 2) habit.push(pick('weekTwo', CHEER.weekTwo));
     else if (f.thisWeek === 1 && f.n > 1) habit.push(pick('weekOne', CHEER.weekOne));
     parts.push(...habit.slice(0, landmark && said.length <= 1 ? 2 : 1));
+    if (f.other) parts.push(pick('other', CHEER.other(f.other)));
 
     // 4. The sign-off
     parts.push(pick('close', f.intro ? CHEER.close.practice : f.comeback ? CHEER.close.back : (f.bests.length && f.n % 3 === 0) ? CHEER.close.best : CHEER.close.general));
@@ -2673,6 +2685,163 @@ App.today.confirmCancelWorkout = function() {
 };
 
 // ---- HISTORY SCREEN ----
+// ---- Activity outside the gym ----
+// A walk, a ride, a row: what it was and how many minutes, nothing else. No
+// distance, pace, heart rate or calories. Kept in its own list
+// (strongstart_activity), separate from the gym sessions, so it never affects
+// the session count, the rotation or the weights.
+App.activity = {
+  KEY: 'strongstart_activity',
+  TYPES: [
+    { name: 'Walk',        one: 'a walk',         many: 'walks',            doing: 'walking' },
+    { name: 'Bike',        one: 'a bike ride',    many: 'bike rides',       doing: 'on the bike' },
+    { name: 'Row',         one: 'a row',          many: 'rows',             doing: 'rowing' },
+    { name: 'Swim',        one: 'a swim',         many: 'swims',            doing: 'swimming' },
+    { name: 'Sport or PE', one: 'a sport session', many: 'sport sessions',  doing: 'of sport' },
+    { name: 'Other',       one: 'another activity', many: 'other activities', doing: 'of activity' }
+  ],
+  _draft: null
+};
+
+App.activity.list = function() { return Store.get(App.activity.KEY) || []; };
+App.activity.type = function(name) { return App.activity.TYPES.find(t => t.name === name) || App.activity.TYPES[App.activity.TYPES.length - 1]; };
+
+// What was done outside the gym in the week (Monday to Sunday) holding `ref`,
+// up to and including `ref`, with the gym days counted in for the active days
+App.activity.week = function(ref, sessions) {
+  const r = new Date(ref);
+  const monday = new Date(r.getFullYear(), r.getMonth(), r.getDate() - ((r.getDay() + 6) % 7)).getTime();
+  const inWeek = d => { const t = new Date(d).getTime(); return t >= monday && t <= r.getTime(); };
+  const items = App.activity.list().filter(a => inWeek(a.date));
+  const dayOf = d => new Date(d).toDateString();
+  const days = new Set(items.map(a => dayOf(a.date)));
+  (sessions || []).filter(s => inWeek(s.date)).forEach(s => days.add(dayOf(s.date)));
+  const numbers = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven'];
+  const byType = {};
+  items.forEach(a => { byType[a.type] = (byType[a.type] || 0) + 1; });
+  const bits = Object.keys(byType).map(name => { const t = App.activity.type(name); return byType[name] === 1 ? t.one : (numbers[byType[name]] || byType[name]) + ' ' + t.many; });
+  const what = bits.length <= 2 ? bits.join(' and ') : (numbers[items.length] || items.length) + ' other activities';
+  return { items, count: items.length, minutes: items.reduce((t, a) => t + (a.minutes || 0), 0), activeDays: days.size, daysWord: numbers[days.size] || String(days.size), what };
+};
+
+App.activity.cardHtml = function() {
+  const w = App.activity.week(new Date(), Store.get(sessionsKey()) || []);
+  const rows = w.items.slice().sort((a, b) => new Date(a.date) - new Date(b.date)).map(a => `
+      <button onclick="App.activity.remove('${escJs(a.id)}')" style="display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%;min-height:44px;padding:8px 0;background:none;border:none;border-top:1px solid var(--border);color:var(--text);font-size:16px;text-align:left;">
+        <span>${new Date(a.date).toLocaleDateString('en-GB', { weekday: 'long' })} · ${esc(a.type)}</span>
+        <span style="font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">${a.minutes} min</span>
+      </button>`).join('');
+  return `
+    <div class="card">
+      <div style="font-size:11px;font-weight:700;color:var(--accent-light);text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px;">Outside the gym</div>
+      <div style="font-size:19px;font-weight:700;letter-spacing:-0.01em;">${w.count ? w.minutes + ' minutes this week' : 'Nothing logged this week yet'}</div>
+      <div style="font-size:14px;color:var(--text-dim);margin:2px 0 ${rows ? 10 : 0}px;">${w.count ? 'Active on ' + w.daysWord + (w.activeDays === 1 ? ' day' : ' days') + ' this week, gym included' : 'A walk, a ride, a row: it all counts'}</div>
+      ${rows}
+      <button class="btn btn-outline btn-block" style="margin-top:12px;" onclick="App.activity.openAdd()">Add a walk, ride or other activity</button>
+    </div>`;
+};
+
+App.activity.openAdd = function() {
+  App.activity._draft = { type: 'Walk', minutes: 30, back: 0 };
+  const chip = (group, value, label) => `<button data-group="${group}" data-value="${esc(String(value))}" onclick="App.activity.choose('${group}', this.dataset.value)" style="min-height:44px;padding:10px 16px;border-radius:999px;border:1.5px solid var(--border);background:transparent;color:var(--text);font-size:16px;font-weight:600;">${esc(label)}</button>`;
+  const label = text => `<div style="margin:18px 0 8px;font-size:13px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:.04em;">${text}</div>`;
+  const dayName = back => { const d = new Date(); d.setDate(d.getDate() - back); return back === 0 ? 'Today' : back === 1 ? 'Yesterday' : d.toLocaleDateString('en-GB', { weekday: 'long' }); };
+  App.modal.open(`
+    <h2 style="font-size:24px;letter-spacing:-0.02em;">What did you do?</h2>
+    <div id="activityForm">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;">${App.activity.TYPES.map(t => chip('type', t.name, t.name)).join('')}</div>
+      ${label('How long, in minutes')}
+      <input type="number" id="activityMinutes" inputmode="numeric" min="1" max="600" value="30" oninput="App.activity.choose('minutes', this.value, true)" style="width:100%;font-size:22px;font-weight:700;min-height:52px;text-align:center;">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">${[10, 20, 30, 45, 60].map(m => chip('minutes', m, String(m))).join('')}</div>
+      ${label('When')}
+      <div style="display:flex;flex-wrap:wrap;gap:8px;">${[0, 1, 2, 3].map(b => chip('back', b, dayName(b))).join('')}</div>
+      <button class="btn btn-primary btn-block" style="margin-top:24px;" onclick="App.activity.save()">Save</button>
+    </div>`);
+  App.activity.paint();
+};
+
+// A chip was tapped (or the minutes typed): keep the choice and show it
+App.activity.choose = function(group, value, typed) {
+  const d = App.activity._draft;
+  if (!d) return;
+  d[group] = group === 'type' ? value : Number(value);
+  if (group === 'minutes' && !typed) { const el = document.getElementById('activityMinutes'); if (el) el.value = value; }
+  App.activity.paint();
+};
+
+App.activity.paint = function() {
+  const d = App.activity._draft;
+  document.querySelectorAll('#activityForm button[data-group]').forEach(b => {
+    const on = String(d[b.dataset.group]) === b.dataset.value;
+    b.style.background = on ? 'var(--accent)' : 'transparent';
+    b.style.borderColor = on ? 'var(--accent)' : 'var(--border)';
+    b.style.color = on ? '#fff' : 'var(--text)';
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+};
+
+App.activity.save = function() {
+  const d = App.activity._draft;
+  const minutes = Math.round(Number(d && d.minutes));
+  if (!d || !(minutes >= 1 && minutes <= 600)) {
+    const el = document.getElementById('activityMinutes');
+    if (el) { el.style.borderColor = 'var(--red)'; el.focus(); }
+    return;
+  }
+  // today's entry is stamped now; an earlier day is stamped at midday that day
+  const when = new Date();
+  if (d.back > 0) { when.setDate(when.getDate() - d.back); when.setHours(12, 0, 0, 0); }
+  const list = App.activity.list();
+  list.push({ id: 'a' + Date.now(), date: when.toISOString(), type: d.type, minutes });
+  list.sort((a, b) => new Date(a.date) - new Date(b.date));
+  Store.set(App.activity.KEY, list);
+  App.activity._draft = null;
+
+  const name = (localStorage.getItem('_strongstart_name') || '').trim();
+  const w = App.activity.week(new Date(), Store.get(sessionsKey()) || []);
+  const n = list.length;
+  const pick = (arr, offset) => arr[(n + offset) % arr.length];
+  const title = pick(['Logged', 'Nice one', 'That counts', 'Good going', 'Well done', 'Good for you', 'Added'], 0) + (name ? ', ' + name : '') + '.';
+  const t = App.activity.type(d.type);
+  const parts = [`${minutes} ${minutes === 1 ? 'minute' : 'minutes'} ${t.doing}.`];
+  if (n === 1) parts.push('That is your first one outside the gym.');
+  else if ([10, 25, 50, 75, 100, 150, 200].includes(n)) parts.push(`That is ${n} logged outside the gym in total.`);
+  else if (d.back === 0 && w.activeDays >= 2) parts.push(pick([`That makes ${w.daysWord} active days this week.`, `You have been active on ${w.daysWord} days this week.`, `${w.daysWord[0].toUpperCase() + w.daysWord.slice(1)} active days this week now.`], 1));
+  parts.push(pick(['It all adds up.', 'The days between gym sessions matter too.', 'Moving on the other days is half the plan.', 'Every bit counts.', 'That is the other days looked after.', 'Good habit to be in.', 'Keep those coming.', 'Easy days like this do a lot of good.'], 2));
+  App.modal.open(`
+    <h2 style="font-size:28px;letter-spacing:-0.02em;line-height:1.15;margin-bottom:10px;">${esc(title)}</h2>
+    <div style="font-size:18px;line-height:1.45;margin-bottom:24px;">${esc(parts.join(' '))}</div>
+    <button class="btn btn-primary btn-block" onclick="App.modal.forceClose()">Done</button>`);
+  App.today.render();
+  try { App.history.render(); } catch {}
+};
+
+App.activity.remove = async function(id) {
+  const a = App.activity.list().find(x => x.id === id);
+  if (!a) return;
+  const ok = await App.modal.confirm({ title: 'Remove this one?', body: `${a.type}, ${a.minutes} min, ${new Date(a.date).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}.`, confirmLabel: 'Remove', danger: true });
+  if (!ok) return;
+  Store.set(App.activity.KEY, App.activity.list().filter(x => x.id !== id));
+  App.today.render();
+  try { App.history.render(); } catch {}
+};
+
+// The last few weeks, for the History screen
+App.activity.historyHtml = function() {
+  const list = App.activity.list().slice().reverse().slice(0, 30);
+  if (!list.length) return '';
+  const rows = list.map(a => `
+      <div style="display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--border);font-size:16px;">
+        <span>${new Date(a.date).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} · ${esc(a.type)}</span>
+        <span style="font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;">${a.minutes} min</span>
+      </div>`).join('');
+  return `
+    <div class="card">
+      <div style="font-size:11px;font-weight:700;color:var(--accent-light);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px;">Outside the gym</div>
+      ${rows}
+    </div>`;
+};
+
 App.history = {};
 
 App.history.render = function() {
@@ -2680,7 +2849,7 @@ App.history.render = function() {
   const sessions = (Store.get(sessionsKey()) || []).slice().reverse();
 
   if (sessions.length === 0) {
-    container.innerHTML = '<div class="history-empty"><p>No sessions yet. Start your first workout!</p></div>';
+    container.innerHTML = '<div class="history-empty"><p>No sessions yet. Start your first workout!</p></div>' + App.activity.historyHtml();
     return;
   }
 
@@ -2728,7 +2897,7 @@ App.history.render = function() {
     html += '</div></div></div></div>';
   });
 
-  container.innerHTML = App.history.renderWeeklySummary(sessions) + html;
+  container.innerHTML = App.history.renderWeeklySummary(sessions) + App.activity.historyHtml() + html;
   App.history._bindSwipe(container);
 };
 
@@ -3534,7 +3703,7 @@ App.data.exportData = function() {
     sessions_benn: Store.get('strongstart_sessions'),
     sessions_bonny: Store.get('strongstart_sessions_bonny'),
     settings: Store.get('strongstart_settings'),
-    bodyweight: Store.get('strongstart_bodyweight'),
+    activity: Store.get('strongstart_activity'),
     exportDate: new Date().toISOString()
   };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
