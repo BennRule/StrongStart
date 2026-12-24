@@ -4,7 +4,7 @@
    ============================================================ */
 
 // Shown at the bottom of Settings so you can tell which build the phone is running
-const APP_BUILD = '24 Dec 2026, build 1';
+const APP_BUILD = '24 Dec 2026, build 2';
 
 // ---- Service Worker Registration (force update) ----
 if ('serviceWorker' in navigator) {
@@ -591,7 +591,7 @@ function getDefaultProgramme() {
         { name: 'Seated Hamstring Curl', defaultRest: 75, step: 2.5, sets: sets(2, 12, '12-15'),
           notes: 'Thigh pad snug, lower pad just above your heels. Curl your heels back under the seat, pause, and let it return slowly.' },
         { name: 'Farmer Carry', defaultRest: 75, step: 1, repUnit: 'm', sets: sets(3, 20, '20'),
-          notes: 'A dumbbell in each hand (log the weight of one). Stand tall, shoulders back, and walk 20 metres at a normal pace. Bend your knees to put them down.' },
+          notes: 'A dumbbell in each hand (log the weight of one). Stand tall, shoulders back, and walk 20 metres at a normal pace. Bend your knees to put them down. Mark the effort honestly: the weight only goes up after two sessions marked Easy.' },
         { name: 'Your Choice', defaultRest: 75, free: true, sets: sets(2, 10, '10-12'),
           notes: 'Your pick. Any machine you like the look of, or a second go at your favourite. Two easy sets. Tap Swap to choose it from the list.' },
         finisher
@@ -1008,7 +1008,7 @@ App.today.startWorkout = function(name) {
           // progression increment (a deliberate increase/decrease). A bigger gap means
           // the template is stale — carry last session's actuals instead so targets
           // never slip backwards.
-          const inc = App.today.getIncrement(ex.name, allSessions);
+          const inc = App.today.getIncrement(ex.name, allSessions, ex.step);
           // If the set was last done on another day, that day's programme target is
           // the freshest progression decision — use it as this set's target too.
           const tmplTarget = !ex.hold && linked && linked.from !== template.name && linked.tmplWeight > 0
@@ -2155,7 +2155,7 @@ App.today.finishWorkout = async function() {
     progressionHtml += `<div style="margin-top:12px;font-size:15px;color:var(--text-dim);">${holds.length === 1 ? '1 exercise holds' : holds.length + ' exercises hold'} at the same weight.</div>`;
   }
 
-  const cheer = App.today.cheer(session, sessions);
+  const cheer = App.today.cheer(session, sessions, progressionChanges);
   const summaryHtml = `
     <h2 style="font-size:28px;letter-spacing:-0.02em;line-height:1.15;margin-bottom:10px;">${esc(cheer.title)}</h2>
     <div style="font-size:18px;line-height:1.45;margin-bottom:24px;">${esc(cheer.body)}</div>
@@ -2203,7 +2203,7 @@ App.today.getIncrement = function(exerciseName, sessions, fallback) {
     if (!ex) continue;
     seen++;
     ex.sets.forEach(s => {
-      if (s.status === 'done' && s.actualWeight > 0) {
+      if (s.status === 'done' && s.actualWeight > 0 && s.easedFrom == null) {
         weights.add(s.actualWeight);
         if (!latest) latest = s.actualWeight;
       }
@@ -2321,17 +2321,22 @@ App.today.applyAutoProgression = function(completedSession) {
     const prevDone = prev ? progSets(prev).filter(s => s.status === 'done' && s.actualWeight > 0) : [];
     const sameWeight = prevDone.length > 0 && prevDone[0].actualWeight >= lifted;
     const prevHard = !!prev && !!prev.rpe && prev.rpe >= 9;
+    // No rep range to climb (a carry): it moves only when marked Easy, twice running
+    const fixedCount = !!t.repUnit;
+    const easy = e => !!e && !!e.rpe && e.rpe <= 5;
+    const earned = !fixedCount || easy(ex);
 
     if (shortfall >= 2 || (hard && shortfall > 0)) {
       const to = Math.max(0, lifted - step);
       anchor(-step);
       changes.push({ exercise: ex.name, action: 'decrease', from: lifted, to, reason: 'Too heavy for the rep range today' });
-    } else if (!hard && !prevHard && atTop(ex, t) && sameWeight && atTop(prev, t)) {
+    } else if (!hard && !prevHard && atTop(ex, t) && sameWeight && atTop(prev, t) && earned && (!fixedCount || easy(prev))) {
       anchor(step);
-      changes.push({ exercise: ex.name, action: 'increase', from: lifted, to: lifted + step, reason: 'Top of the range two sessions running' });
+      changes.push({ exercise: ex.name, action: 'increase', from: lifted, to: lifted + step, reason: fixedCount ? 'Marked easy two sessions running' : 'Top of the range two sessions running' });
     } else {
       anchor(0);
-      hold(hard ? 'Felt too hard' : 'Building reps at this weight');
+      // `nearly`: at the top of the range today, so the same again next time earns the step up
+      changes.push({ exercise: ex.name, action: 'hold', from: lifted, to: lifted, reason: hard ? 'Felt too hard' : 'Building reps at this weight', nearly: !hard && !fixedCount && atTop(ex, t) });
     }
   });
 
@@ -2341,89 +2346,307 @@ App.today.applyAutoProgression = function(completedSession) {
 
 // ---- End-of-session message ----
 // Worked out on the phone from her own log: no network, no outside service,
-// nothing about bodyweight. Every claim in it is a fact from the history, so
-// it never praises something that did not happen.
+// nothing about bodyweight. Two halves: cheerFacts() reads the history and
+// returns plain facts; cheer() picks a few and words them from the phrase
+// library below. Every sentence that states something is backed by a fact,
+// so the message never praises something that did not happen. Phrases rotate
+// with the session count, so the same wording does not come up twice running.
 function ordinal(n) {
   const s = ['th', 'st', 'nd', 'rd'], v = n % 100;
   return n + (s[(v - 20) % 10] || s[v] || s[0]);
 }
 
-App.today.cheer = function(session, sessions) {
-  const name = (localStorage.getItem('_strongstart_name') || '').trim();
-  const n = sessions.length;
-  const earlier = sessions.filter(s => s.id !== session.id);
+App.today.cheerFacts = function(session, sessions, changes) {
+  const DAY = 86400000;
+  const at = s => new Date(s.date).getTime();
   const unit = (Store.get('strongstart_settings') || {}).units || 'kg';
-  const pick = (arr, salt) => arr[(n + (salt || 0)) % arr.length];
-  const short = x => x.replace(/\s*\(.*?\)\s*/g, ' ').trim().replace(/ Machine$/, '').toLowerCase();
-  const who = name ? ', ' + name : '';
+  const short = x => x.replace(/\s*\(.*?\)\s*/g, ' ').trim().replace(/ Machine$/, '').toLowerCase().replace('romanian', 'Romanian');
+  const kg = w => w + unit;
+  const earlier = sessions.filter(s => s.id !== session.id);
+  const prev = earlier[earlier.length - 1] || null;
+  const n = sessions.length;
+  const when = new Date(session.date);
+  const F = { n, unit, intro: !!session.intro, name: session.workoutName };
 
+  // --- the session as a whole
   const allSets = session.exercises.flatMap(e => e.sets);
-  const doneCount = allSets.filter(s => s.status === 'done').length;
-  const thin = allSets.length > 0 && doneCount < allSets.length / 2;
-
-  // What today's lifts say against the history of the same exercise
-  const bests = [], reps = [], gains = [];
-  session.exercises.forEach(ex => {
-    if (ex.name === 'Your Choice') return;
-    const past = earlier.map(p => p.exercises.find(e => e.name === ex.name)).filter(Boolean);
-    if (ex.bw) {
-      // a hold or a bodyweight move: the count is the thing that improves
-      const now = Math.max(0, ...ex.sets.filter(s => s.status === 'done').map(s => s.actualReps));
-      const before = Math.max(0, ...past.flatMap(e => e.sets.filter(s => s.status === 'done').map(s => s.actualReps)));
-      if (before > 0 && now > before) {
-        reps.push(ex.repUnit === 'sec' ? `held the ${short(ex.name)} for ${now} seconds, your longest yet`
-          : `did ${now} on the ${short(ex.name)}, your most yet`);
-      }
-      return;
-    }
-    const done = ex.sets.filter(s => s.status === 'done' && s.actualWeight > 0);
-    const pastSets = past.map(e => e.sets.filter(s => s.status === 'done' && s.actualWeight > 0)).filter(a => a.length);
-    if (!done.length || !pastSets.length) return;
-    const best = Math.max(...done.map(s => s.actualWeight));
-    const pastBest = Math.max(...pastSets.flat().map(s => s.actualWeight));
-    const first = Math.max(...pastSets[0].map(s => s.actualWeight));
-    if (first > 0) gains.push((best - first) / first * 100);
-    if (best > pastBest) {
-      bests.push({ name: short(ex.name), best, pct: (best - pastBest) / pastBest });
-    } else if (!ex.repUnit) {
-      const now = Math.max(...done.filter(s => s.actualWeight === best).map(s => s.actualReps));
-      const before = Math.max(0, ...pastSets.flat().filter(s => s.actualWeight >= best).map(s => s.actualReps));
-      if (before > 0 && now > before) reps.push(`did ${now} reps on the ${short(ex.name)} at ${best}${unit}, your most yet`);
-    }
-  });
-  bests.sort((a, b) => b.pct - a.pct);
-  const avgGain = gains.length >= 3 ? gains.reduce((a, b) => a + b, 0) / gains.length : 0;
-
-  const now = new Date();
-  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 6) % 7));
-  const thisWeek = sessions.filter(s => new Date(s.date) >= monday).length;
-
-  const parts = [];
-  if (n === 1) parts.push('That is your first session done, and the first one is the hardest to turn up to.');
-  else if ([5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 150, 200].includes(n)) parts.push(`That was your ${ordinal(n)} session. ${n >= 20 ? 'This is a proper habit now.' : 'They are adding up.'}`);
-  else parts.push(`Today was your ${ordinal(n)} workout.`);
-
-  if (thin) {
-    parts.push('Not every session goes to plan. Getting there and doing what you could still counts, and the next one will feel better.');
-  } else {
-    const clauses = [];
-    if (session.intro) { /* practice phase: nothing about weights */ }
-    else if (bests.length === 1) clauses.push(`set a new best on the ${bests[0].name} at ${bests[0].best}${unit}`);
-    else if (bests.length > 1) clauses.push(`set new bests on the ${bests[0].name} (${bests[0].best}${unit}) and the ${bests[1].name} (${bests[1].best}${unit})`);
-    if (!session.intro && avgGain >= 5 && (!bests.length || n % 4 === 0)) clauses.push(`lifted about ${Math.round(avgGain)}% more than the first time you did these exercises`);
-    if (!session.intro && clauses.length < 2 && reps.length) clauses.push(reps[0]);
-    if (clauses.length) parts.push('You ' + clauses.slice(0, 2).join(clauses[0].includes(' and ') ? ', and ' : ' and ') + '.');
-    else if (doneCount === allSets.length) parts.push('Every set ticked off.');
-    if (thisWeek === 3) parts.push('That is all three done this week.');
-    parts.push(session.intro
-      ? pick(['Learning the moves properly now makes everything after it easier.', 'Good practice. Smooth reps are the whole point at this stage.', 'You are getting the hang of it.'])
-      : pick(['Excellent work.', 'Keep turning up. It is working.', 'That is how it is done.', 'See you at the next one.', 'Strong work today.']));
+  F.sets = allSets.length;
+  F.done = allSets.filter(s => s.status === 'done').length;
+  F.skipped = allSets.filter(s => s.status === 'skipped').length;
+  F.thin = F.sets > 0 && F.done < F.sets / 2;
+  F.allDone = F.sets > 0 && F.done === F.sets;
+  F.eased = allSets.some(s => s.status === 'done' && s.easedFrom != null && s.actualWeight < s.easedFrom);
+  F.gapDays = prev ? Math.floor((at(session) - at(prev)) / DAY) : null;
+  F.comeback = F.gapDays != null && F.gapDays >= 10;
+  F.firstFull = !session.intro && !!prev && !!prev.intro;
+  if (session.intro) {
+    const of = App.today.introInfo([]) ? App.today.introInfo([]).of : n;
+    F.practice = { k: n, of: Math.max(of, n), last: n >= of };
   }
 
-  return {
-    title: (thin ? 'You showed up' : pick(['Well done', 'Nice work', 'Good session', 'Great effort'], 1)) + who + '.',
-    body: parts.join(' ')
-  };
+  // --- the calendar: this week, weeks in a row, months, time since the start
+  const monday = d => { const x = new Date(d); return new Date(x.getFullYear(), x.getMonth(), x.getDate() - ((x.getDay() + 6) % 7)).getTime(); };
+  const perWeek = {};
+  sessions.forEach(s => { const k = monday(s.date); perWeek[k] = (perWeek[k] || 0) + 1; });
+  const thisMonday = monday(session.date);
+  F.thisWeek = perWeek[thisMonday] || 0;
+  const weekBack = i => { const x = new Date(thisMonday); return new Date(x.getFullYear(), x.getMonth(), x.getDate() - 7 * i).getTime(); };
+  F.fullWeeks = 0; while ((perWeek[weekBack(F.fullWeeks)] || 0) >= 3) F.fullWeeks++;
+  F.weeksRunning = 0; while ((perWeek[weekBack(F.weeksRunning)] || 0) >= 1) F.weeksRunning++;
+
+  const monthKey = d => { const x = new Date(d); return x.getFullYear() + '-' + x.getMonth(); };
+  const perMonth = {};
+  sessions.forEach(s => { const k = monthKey(s.date); perMonth[k] = (perMonth[k] || 0) + 1; });
+  F.month = when.toLocaleDateString('en-GB', { month: 'long' });
+  F.year = when.getFullYear();
+  F.thisMonth = perMonth[monthKey(session.date)];
+  const otherMonths = Object.keys(perMonth).filter(k => k !== monthKey(session.date)).map(k => perMonth[k]);
+  F.busiestMonth = otherMonths.length > 0 && F.thisMonth >= 4 && F.thisMonth === Math.max(...otherMonths) + 1;
+  F.firstOfMonth = !!prev && monthKey(prev.date) !== monthKey(session.date);
+  F.firstOfYear = !!prev && new Date(prev.date).getFullYear() !== F.year;
+
+  const first = sessions[0];
+  const weeksIn = Math.floor((at(session) - at(first)) / DAY / 7);
+  const weeksInBefore = prev ? Math.floor((at(prev) - at(first)) / DAY / 7) : 0;
+  const spans = { 2: 'two weeks', 4: 'a month', 8: 'two months', 13: 'three months', 17: 'four months', 26: 'six months', 39: 'nine months', 52: 'a year', 78: 'eighteen months', 104: 'two years' };
+  const span = Object.keys(spans).map(Number).filter(w => weeksIn >= w && weeksInBefore < w).pop();
+  F.timeIn = span ? spans[span] : null;
+
+  const special = { '12-24': 'Christmas Eve', '12-25': 'Christmas Day', '12-26': 'Boxing Day', '12-31': "New Year's Eve", '1-1': "New Year's Day" };
+  F.specialDay = special[(when.getMonth() + 1) + '-' + when.getDate()] || null;
+
+  // --- running totals (sets and reps, never weight moved)
+  const timedSet = s => !s.actualWeight && s.actualReps <= 1;
+  const repsOf = s => s.exercises.reduce((a, e) => a + (e.repUnit ? 0 : e.sets.filter(x => x.status === 'done' && !timedSet(x)).reduce((b, x) => b + (x.actualReps || 0), 0)), 0);
+  const setsOf = s => s.exercises.reduce((a, e) => a + e.sets.filter(x => x.status === 'done').length, 0);
+  const crossed = (total, today, marks) => marks.filter(m => total >= m && total - today < m).pop() || null;
+  F.totalSets = sessions.reduce((a, s) => a + setsOf(s), 0);
+  F.totalReps = sessions.reduce((a, s) => a + repsOf(s), 0);
+  F.setsMark = crossed(F.totalSets, setsOf(session), [100, 250, 500, 750, 1000, 1500, 2000, 3000, 4000, 5000]);
+  F.repsMark = crossed(F.totalReps, repsOf(session), [500, 1000, 2500, 5000, 7500, 10000, 15000, 20000, 30000]);
+
+  // --- exercise by exercise, against the history of the same exercise
+  F.bests = []; F.repBests = []; F.holdBests = []; F.improved = []; F.gains = []; F.newOnes = []; F.hard = [];
+  let rated = 0, lifts = 0;
+  const workoutSeenBefore = earlier.some(s => s.workoutName === session.workoutName);
+  session.exercises.forEach(ex => {
+    if (ex.name === 'Your Choice') return;
+    const doneAll = ex.sets.filter(s => s.status === 'done');
+    if (!doneAll.length) return;
+    if (!ex.bw && doneAll.every(timedSet)) return;   // warm-up, walk or bike
+    const label = short(ex.name);
+    const past = earlier.map(p => p.exercises.find(e => e.name === ex.name)).filter(e => e && e.sets.some(s => s.status === 'done'));
+    if (ex.rpe) { rated++; if (ex.rpe >= 9) F.hard.push(label); }
+    if (!past.length) { if (workoutSeenBefore) F.newOnes.push(label); return; }
+
+    if (ex.bw) {
+      const now = Math.max(...doneAll.map(s => s.actualReps));
+      const before = Math.max(0, ...past.flatMap(e => e.sets.filter(s => s.status === 'done').map(s => s.actualReps)));
+      if (before > 0 && now > before) (ex.repUnit === 'sec' ? F.holdBests : F.repBests).push({ name: label, reps: now, weight: null });
+      return;
+    }
+    const done = doneAll.filter(s => s.actualWeight > 0);
+    const pastSets = past.map(e => e.sets.filter(s => s.status === 'done' && s.actualWeight > 0)).filter(a => a.length);
+    if (!done.length || !pastSets.length) return;
+    lifts++;
+    const best = Math.max(...done.map(s => s.actualWeight));
+    const pastBest = Math.max(...pastSets.flat().map(s => s.actualWeight));
+    const firstBest = Math.max(...pastSets[0].map(s => s.actualWeight));
+    if (firstBest > 0) F.gains.push({ name: label, from: kg(firstBest), to: kg(best), diff: kg(Math.round((best - firstBest) * 100) / 100), pct: (best - firstBest) / firstBest * 100 });
+    let noted = false;
+    if (best > pastBest) { F.bests.push({ name: label, weight: kg(best), pct: (best - pastBest) / pastBest }); noted = true; }
+    else if (!ex.repUnit) {
+      const now = Math.max(...done.filter(s => s.actualWeight === best).map(s => s.actualReps));
+      const before = Math.max(0, ...pastSets.flat().filter(s => s.actualWeight >= best).map(s => s.actualReps));
+      if (before > 0 && now > before) { F.repBests.push({ name: label, reps: now, weight: kg(best) }); noted = true; }
+    }
+    if (!noted && !ex.repUnit) {
+      // more than last time, set for set
+      const last = pastSets[pastSets.length - 1];
+      const k = Math.min(done.length, last.length);
+      const lastBest = Math.max(...last.map(s => s.actualWeight));
+      const sum = a => a.slice(0, k).reduce((t, s) => t + s.actualReps, 0);
+      if (best > lastBest || (best === lastBest && sum(done) > sum(last))) F.improved.push(label);
+    }
+  });
+  F.bests.sort((a, b) => b.pct - a.pct);
+  const up = F.gains.filter(g => g.pct > 0);
+  F.lifts = lifts;
+  F.heavier = up.length;
+  F.avgGain = F.gains.length >= 3 ? Math.round(F.gains.reduce((a, g) => a + g.pct, 0) / F.gains.length) : 0;
+  F.topGains = up.filter(g => g.pct >= 5).sort((a, b) => b.pct - a.pct);
+  F.allManageable = rated >= 3 && !F.hard.length;
+
+  // --- what the progression decided for next time
+  const ch = changes || [];
+  F.nearly = ch.filter(c => c.nearly).map(c => short(c.exercise));
+  F.downs = ch.filter(c => c.action === 'decrease').map(c => short(c.exercise));
+  F.ups = ch.filter(c => c.action === 'increase').map(c => short(c.exercise));
+  return F;
+};
+
+// The phrase library. Each entry is a list of ways to say one fact.
+const CHEER = {
+  title: {
+    general: ['Well done', 'Nice work', 'Good session', 'Great effort', 'Strong session', 'Good work', 'Solid session', 'Nicely done', 'Top effort', 'That was a good one', 'Good stuff', 'Job done', 'Lovely work', 'Proper session', 'Good going', 'Smashed it'],
+    first: ['First one done'],
+    best: ['New best', 'Stronger today', 'Moving up', 'A new best today', 'Up it goes'],
+    week: ['Week complete', 'Three out of three', 'Full week done'],
+    back: ['Welcome back', 'Good to have you back', 'Back at it'],
+    thin: ['You showed up', 'You got there', 'It still counts'],
+    practice: ['Good practice', 'Nicely done', 'Good session', 'Well done', 'Getting the hang of it', 'Good work'],
+    milestone: n => [n + ' sessions']
+  },
+  count: f => [
+    `Today was your ${ordinal(f.n)} workout.`, `That is workout number ${f.n} done.`, `Session ${f.n} is in the book.`,
+    `That makes ${f.n} sessions.`, `${ordinal(f.n)} session done.`, `Number ${f.n}, done.`,
+    `Another one done. That is ${f.n} now.`, `You have now trained ${f.n} times.`, `That was session ${f.n}.`,
+    `${f.n} sessions and counting.`, `Chalk up number ${f.n}.`, `That is ${f.n} in the bank.`
+  ],
+  first: ['That is your first session done, and the first one is the hardest to turn up to.'],
+  milestone: f => [`That was your ${ordinal(f.n)} session.`, `${f.n} sessions done.`, `You have reached ${f.n} sessions.`],
+  milestoneNote: f => f.n >= 50 ? ['That is serious commitment.', 'Nobody does something that many times by accident.', 'That is a lot of turning up.']
+    : f.n >= 20 ? ['This is a proper habit now.', 'That is a lot of turning up.', 'You have built something here.']
+    : ['They are adding up.', 'That is a proper start.', 'It is starting to be a routine.'],
+  back: f => [`That was your ${ordinal(f.n)} workout, and your first in ${f.gapDays} days.`, `First session back after ${f.gapDays} days. That makes ${f.n} in all.`, `${f.gapDays} days since the last one, and you came back. Session ${f.n} done.`],
+  backNote: ['Coming back is the hard part, and you did it.', 'Picking it up again is what counts.', 'The first one back is always the toughest.', 'Starting again takes more than carrying on does.'],
+  firstFull: ['That was also your first full session.', 'Practice is over: that was your first full session.', 'First full session done, with the extra sets added.'],
+  practice: f => [`That is practice session ${f.practice.k} of ${f.practice.of} done.`, `${f.practice.k} of ${f.practice.of} practice sessions done.`, `Practice ${f.practice.k} of ${f.practice.of} is done.`],
+  practiceLast: ['That was your last practice session. Next time you move on to the full sessions.', 'Practice is finished. The full sessions start next time.', 'That completes the practice sessions. You are ready for the full ones.'],
+  best1: (a) => [`You set a new best on the ${a.name} at ${a.weight}.`, `New best on the ${a.name}: ${a.weight}.`, `The ${a.name} went up to ${a.weight}, the most you have lifted on it.`, `${a.weight} on the ${a.name} is your heaviest yet.`, `You have never lifted more on the ${a.name} than today's ${a.weight}.`, `The ${a.name} hit ${a.weight} for the first time.`],
+  best2: (a, b) => [`You set new bests on the ${a.name} (${a.weight}) and the ${b.name} (${b.weight}).`, `Two new bests today: the ${a.name} at ${a.weight} and the ${b.name} at ${b.weight}.`, `Both the ${a.name} (${a.weight}) and the ${b.name} (${b.weight}) were your heaviest yet.`, `The ${a.name} and the ${b.name} both went up, to ${a.weight} and ${b.weight}.`],
+  bestMany: (k, a, b) => [`${k} new bests today, including the ${a.name} at ${a.weight} and the ${b.name} at ${b.weight}.`, `You lifted more than ever before on ${k} exercises, the ${a.name} (${a.weight}) and the ${b.name} (${b.weight}) among them.`, `New bests on ${k} exercises today. The ${a.name} reached ${a.weight} and the ${b.name} reached ${b.weight}.`],
+  repBest: a => a.weight
+    ? [`You did ${a.reps} reps on the ${a.name} at ${a.weight}, your most yet.`, `${a.reps} reps on the ${a.name} at ${a.weight} is more than you have managed before.`, `More reps than ever on the ${a.name} at ${a.weight}: ${a.reps}.`, `The ${a.name} got to ${a.reps} reps at ${a.weight} for the first time.`]
+    : [`You did ${a.reps} on the ${a.name}, your most yet.`, `${a.reps} on the ${a.name} is a new best.`],
+  holdBest: a => [`You held the ${a.name} for ${a.reps} seconds, your longest yet.`, `${a.reps} seconds on the ${a.name} is a new longest.`, `Your ${a.name} is up to ${a.reps} seconds.`, `The ${a.name} lasted ${a.reps} seconds, longer than ever before.`],
+  improved: (names, k) => k === 1
+    ? [`You did more than last time on the ${names}.`, `The ${names} moved on from last time.`, `More on the ${names} than last session.`, `The ${names} was better than last time.`]
+    : [`You did more than last time on the ${names}.`, `The ${names} both moved on from last time.`, `More reps or more weight than last time on the ${names}.`, `Better than last session on the ${names}.`],
+  nearly: (names, k) => [`You hit the top of the rep range on every set of the ${names}. Do that once more and the weight goes up.`, `Every set of the ${names} reached the top of the range. One more session like that and ${k > 1 ? 'they move' : 'it moves'} up a step.`, `The ${names} ${k > 1 ? 'are' : 'is'} one good session away from going up.`, `Top of the range on the ${names}. Repeat it next time and you earn the next weight.`],
+  gainOne: g => [`Your ${g.name} has gone from ${g.from} to ${g.to} since you started.`, `You started the ${g.name} at ${g.from}. Today it was ${g.to}.`, `The ${g.name} is ${g.diff} heavier than the first time you did it.`, `First time on the ${g.name}: ${g.from}. Today: ${g.to}.`, `Remember the ${g.name} at ${g.from}? It is ${g.to} now.`],
+  avgGain: f => [`You lifted about ${f.avgGain}% more than the first time you did these exercises.`, `Across today's lifts you are about ${f.avgGain}% up on where you started.`, `Compared with your first go at each of these, today was about ${f.avgGain}% heavier.`, `Today's weights were about ${f.avgGain}% above your starting ones.`],
+  heavier: f => f.heavier === f.lifts
+    ? ['Every lift today was heavier than the first time you did it.', `All ${f.lifts} of today's lifts are up on where you started.`, 'There is not one lift today that you have not moved up since you began.']
+    : [`${f.heavier} of today's ${f.lifts} lifts are heavier than when you started.`, `You are lifting more than your first time on ${f.heavier} of today's ${f.lifts} exercises.`],
+  hard: (names, k) => [`You marked the ${names} as too hard, so ${k > 1 ? 'they stay where they are' : 'it stays where it is'}. Being honest about that is exactly right.`, `Saying the ${names} felt too hard was the right call. ${k > 1 ? 'They' : 'It'} will wait until you are ready.`, `The ${names} felt too hard today, and you said so. That is how you train sensibly.`, `Good call flagging the ${names} as too hard. No rush on ${k > 1 ? 'those' : 'that one'}.`],
+  manageable: ['Nothing felt too hard today, which is where it should be.', 'You marked every exercise as manageable. That is the right place to train.', 'Hard enough to count and nothing too hard: just right.'],
+  newOne: (names, k) => [`You tried the ${names} for the first time.`, `The ${names} ${k > 1 ? 'were' : 'was'} new today.`, `First go on the ${names} today.`, `Something new today: the ${names}.`],
+  allDone: f => ['Every set ticked off.', 'Nothing skipped.', 'You did every set on the plan.', `All ${f.sets} sets done.`, 'A complete session, start to finish.', 'The whole plan, done.', `${f.done} sets out of ${f.sets}.`],
+  eased: ['The weights were lighter on purpose after the break.', 'Easing back in with lighter weights was the plan, and you did it.', 'Lighter today by design. The normal weights are back next time.'],
+  down: (names, k) => [`The ${names} ${k > 1 ? 'come' : 'comes'} down a step next time. That is the plan doing its job.`, `Next time the ${names} ${k > 1 ? 'drop' : 'drops'} a step so you can get the reps. That is normal.`, `The ${names} ${k > 1 ? 'were' : 'was'} a bit heavy today, so ${k > 1 ? 'they ease' : 'it eases'} off next time.`],
+  weekDone: ['That is all three done this week.', 'Three out of three this week.', 'That completes the week.', 'Week done: three sessions.', 'That is your full week.', 'All three sessions in this week.'],
+  weekTwo: ['That is two this week.', 'Two down this week, one to go.', 'Second session of the week done.', 'Two in this week already.'],
+  weekOne: ['First one of the week done.', 'That gets the week started.', 'One down this week.', 'The week is under way.'],
+  weekExtra: f => [`That is ${f.thisWeek} this week. Take a rest day before the next one.`, `${f.thisWeek} sessions this week, more than planned. A day off next.`],
+  fullWeeks: (k, word) => [`That is ${word} full weeks in a row.`, `${word[0].toUpperCase() + word.slice(1)} weeks running with all three sessions done.`, `You have not missed a session in ${word} weeks.`, `That makes ${word} complete weeks back to back.`],
+  weeksRunning: (k, word) => [`You have trained every week for ${word} weeks.`, `${word[0].toUpperCase() + word.slice(1)} weeks in a row with at least one session.`, `That is ${word} weeks without a week off.`],
+  timeIn: t => [`It is ${t} since your first session.`, `You have been at this for ${t} now.`, `${t[0].toUpperCase() + t.slice(1)} ago you did your first session.`, `That is ${t} of training behind you.`],
+  setsMark: m => [`That takes you past ${m.toLocaleString('en-GB')} sets in total.`, `You have now done more than ${m.toLocaleString('en-GB')} sets since you started.`, `${m.toLocaleString('en-GB')} sets and counting.`],
+  repsMark: m => [`That takes you past ${m.toLocaleString('en-GB')} reps in total.`, `More than ${m.toLocaleString('en-GB')} reps since you started.`, `Somewhere in that session was your ${m.toLocaleString('en-GB')}th rep.`],
+  busiest: f => [`${f.month} is now your busiest month, with ${f.thisMonth} sessions.`, `${f.thisMonth} sessions in ${f.month}: your most in a month.`, `You have never trained as often in a month as you have this ${f.month}.`],
+  firstOfYear: f => [`First session of ${f.year}.`, `${f.year} is off to a start.`, `That is ${f.year} under way.`],
+  firstOfMonth: f => [`First session of ${f.month} done.`, `${f.month} is under way.`, `That opens ${f.month}.`],
+  specialDay: d => [`A session on ${d} takes some doing.`, `Training on ${d} deserves a mention.`, `And on ${d}, too.`],
+  close: {
+    general: ['Excellent work.', 'Keep turning up. It is working.', 'That is how it is done.', 'See you at the next one.', 'Strong work today.', 'Good job.', 'That is a session to be pleased with.', 'Be proud of that.', 'On to the next one.', 'Rest up, you have earned it.', 'Proper effort.', 'Keep it going.', 'That is the work done for today.', 'One session at a time.', 'Steady and strong.', 'You are doing this properly.', 'Good things come from sessions like that.', 'Enjoy the rest of your day.', 'Sleep well tonight.', 'That was time well spent.', 'You should be pleased with that.', 'Little by little.', 'Another one in the bank.', 'Brilliant.', 'That is you done. Go and enjoy your evening.', 'Hard work, done well.', 'Keep showing up like this.', 'Day by day, it adds up.', 'Nothing more to do today.', 'Good on you.'],
+    best: ['You are getting stronger, and the numbers show it.', 'Stronger than last time. That is the whole idea.', 'That is real progress.', 'Proof that it is working.', 'The work is paying off.', 'That is what the practice was for.', 'Stronger, one step at a time.', 'You earned that.'],
+    practice: ['Learning the moves properly now makes everything after it easier.', 'Good practice. Smooth reps are the whole point at this stage.', 'You are getting the hang of it.', 'Take your time with these. There is no rush.', 'Each practice makes the moves feel more natural.', 'Getting the technique right first is the smart way to do it.', 'The weights can wait. The moves come first.', 'Keep them slow and tidy, exactly like that.'],
+    thin: ['Not every session goes to plan. Getting there and doing what you could still counts, and the next one will feel better.', 'Some days are like that. You still turned up, and that is the habit that matters.', 'A short session beats no session. The next one is a fresh start.', 'It was not your day, and you did some anyway. That takes more than a good day does.', 'Doing a bit on a hard day is how the habit survives. Well done for going.'],
+    back: ['The next one will feel easier.', 'Good to see you back at it.', 'You are back in the routine now.', 'That is the hardest one out of the way.']
+  }
+};
+
+App.today.cheer = function(session, sessions, changes) {
+  const f = App.today.cheerFacts(session, sessions, changes);
+  const name = (localStorage.getItem('_strongstart_name') || '').trim();
+  // Rotate through a list by session count. Each list has its own fixed offset
+  // (from its key), so the lists are out of step with each other and no list
+  // gives the same line two sessions running.
+  const pick = (key, list) => list[(f.n + [...key].reduce((t, ch) => t + ch.charCodeAt(0), 0)) % list.length];
+  const words = ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
+  const word = k => words[k] || String(k);
+  const the = a => a.length === 1 ? a[0] : a.slice(0, -1).join(', the ') + ' and the ' + a[a.length - 1];
+  const milestone = [5, 10, 15, 20, 25, 30, 40, 50, 60, 75, 100, 125, 150, 200, 250, 300].includes(f.n);
+  const parts = [];
+
+  // 1. Where this session sits
+  if (f.n === 1) parts.push(pick('first', CHEER.first));
+  else if (f.comeback) parts.push(pick('back', CHEER.back(f)), pick('backNote', CHEER.backNote));
+  else if (milestone) parts.push(f.thin ? pick('milestone', CHEER.milestone(f)) : pick('milestoneNote', CHEER.milestoneNote(f)));
+  else parts.push(pick('count', CHEER.count(f)));
+
+  let titleKind = f.n === 1 ? 'first' : f.comeback ? 'back' : milestone ? 'milestone' : 'general';
+
+  if (f.thin) {
+    parts.push(pick('close.thin', CHEER.close.thin));
+    titleKind = 'thin';
+  } else {
+    // 2. What happened in the session: the news first, then one or two supporting facts
+    const news = [];
+    const more = [];
+    if (f.intro) {
+      if (f.n > 1) news.push(pick('practice', f.practice.last ? CHEER.practiceLast : CHEER.practice(f)));
+      if (f.allDone) more.push(pick('allDone', CHEER.allDone(f)));
+      titleKind = titleKind === 'general' ? 'practice' : titleKind;
+    } else {
+      if (f.firstFull) news.push(pick('firstFull', CHEER.firstFull));
+      if (f.eased) news.push(pick('eased', CHEER.eased));
+      const bestNames = f.bests.map(b => b.name);
+      const nearly = f.nearly.filter(x => !bestNames.includes(x));
+      const repBests = f.repBests.filter(b => !nearly.includes(b.name));
+      if (f.bests.length === 1) news.push(pick('best1', CHEER.best1(f.bests[0])));
+      else if (f.bests.length === 2) news.push(pick('best2', CHEER.best2(f.bests[0], f.bests[1])));
+      else if (f.bests.length > 2) news.push(pick('bestMany', CHEER.bestMany(f.bests.length, f.bests[0], f.bests[1])));
+      if (f.hard.length) news.push(pick('hard', CHEER.hard(the(f.hard.slice(0, 2)), Math.min(2, f.hard.length))));
+      if (f.downs.length) news.push(pick('down', CHEER.down(the(f.downs.slice(0, 2)), Math.min(2, f.downs.length))));
+
+      if (f.holdBests.length) more.push(pick('holdBest', CHEER.holdBest(f.holdBests[0])));
+      if (nearly.length) more.push(pick('nearly', CHEER.nearly(the(nearly.slice(0, 2)), Math.min(2, nearly.length))));
+      if (repBests.length) more.push(pick('repBest', CHEER.repBest(repBests[f.n % repBests.length])));
+      if (f.newOnes.length) more.push(pick('newOne', CHEER.newOne(the(f.newOnes.slice(0, 2)), Math.min(2, f.newOnes.length))));
+      // the slower-moving facts take turns, so no one of them is said every session
+      const steady = [];
+      if (f.improved.length) steady.push(() => pick('improved', CHEER.improved(the(f.improved.slice(0, 2)), Math.min(2, f.improved.length))));
+      const soFar = [];
+      if (f.topGains.length) soFar.push(() => pick('gainOne', CHEER.gainOne(f.topGains[f.n % f.topGains.length])));
+      if (f.avgGain >= 5) soFar.push(() => pick('avgGain', CHEER.avgGain(f)));
+      if (f.heavier >= 2 && f.lifts >= 3) soFar.push(() => pick('heavier', CHEER.heavier(f)));
+      if (soFar.length) steady.push(soFar[f.n % soFar.length]);
+      if (f.allDone) steady.push(() => pick('allDone', CHEER.allDone(f)));
+      if (f.allManageable) steady.push(() => pick('manageable', CHEER.manageable));
+      for (let i = 0; i < steady.length; i++) more.push(steady[(f.n + i) % steady.length]());
+      if (f.bests.length && titleKind === 'general' && f.n % 2 === 0) titleKind = 'best';
+    }
+    const most = f.comeback || f.firstFull ? 2 : 3;
+    const said = [...news, ...more.slice(0, f.intro ? 1 : Math.max(1, most - news.length))].slice(0, most);
+    parts.push(...said);
+    if (f.thisWeek === 3 && f.fullWeeks < 2 && titleKind === 'general' && f.n % 2 === 1) titleKind = 'week';
+
+    // 3. The habit: one line, two when there is a landmark to mention as well
+    const habit = [];
+    if (f.specialDay) habit.push(pick('specialDay', CHEER.specialDay(f.specialDay)));
+    if (f.timeIn) habit.push(pick('timeIn', CHEER.timeIn(f.timeIn)));
+    if (f.setsMark) habit.push(pick('setsMark', CHEER.setsMark(f.setsMark)));
+    if (f.repsMark) habit.push(pick('repsMark', CHEER.repsMark(f.repsMark)));
+    if (f.busiestMonth) habit.push(pick('busiest', CHEER.busiest(f)));
+    const landmark = habit.length > 0;
+    if (f.thisWeek === 3 && f.fullWeeks >= 2) habit.push(pick('fullWeeks', CHEER.fullWeeks(f.fullWeeks, word(f.fullWeeks))));
+    else if (f.thisWeek === 3) { if (titleKind !== 'week') habit.push(pick('weekDone', CHEER.weekDone)); }
+    else if (f.thisWeek > 3) habit.push(pick('weekExtra', CHEER.weekExtra(f)));
+    else if (f.firstOfYear) habit.push(pick('firstOfYear', CHEER.firstOfYear(f)));
+    else if (f.firstOfMonth) habit.push(pick('firstOfMonth', CHEER.firstOfMonth(f)));
+    else if (f.thisWeek === 1 && f.weeksRunning >= 3 && !f.comeback) habit.push(pick('weeksRunning', CHEER.weeksRunning(f.weeksRunning, word(f.weeksRunning))));
+    else if (f.thisWeek === 2) habit.push(pick('weekTwo', CHEER.weekTwo));
+    else if (f.thisWeek === 1 && f.n > 1) habit.push(pick('weekOne', CHEER.weekOne));
+    parts.push(...habit.slice(0, landmark && said.length <= 1 ? 2 : 1));
+
+    // 4. The sign-off
+    parts.push(pick('close', f.intro ? CHEER.close.practice : f.comeback ? CHEER.close.back : (f.bests.length && f.n % 3 === 0) ? CHEER.close.best : CHEER.close.general));
+  }
+
+  const titles = titleKind === 'milestone' ? CHEER.title.milestone(f.n) : CHEER.title[titleKind];
+  return { title: titles[f.n % titles.length] + (name ? ', ' + name : '') + '.', body: parts.join(' '), facts: f };
 };
 
 App.today.cancelWorkout = function() {
